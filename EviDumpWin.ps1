@@ -1,16 +1,17 @@
 <#
- EviDumpWin 5.1 - Recolector forense en vivo para Windows
+ EviDumpWin 5.2 - Recolector forense en vivo para Windows
  Autor : Mayky
- Uso   : .\EviDumpWin.ps1   (asistente interactivo, sin parametros)
+ Uso   : .\EviDumpWin.ps1                       asistente interactivo
+         .\EviDumpWin.ps1 -Verificar <carpeta>  comprueba un caso con su manifiesto SHA256
 #>
 [CmdletBinding()]
-param()
+param([string]$Verificar)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $global:LASTEXITCODE = 0
 
-$script:Version = '5.1'
+$script:Version = '5.2'
 $script:Now = Get-Date
 $script:IsAdmin = $false
 try{ $script:IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }catch{}
@@ -90,8 +91,17 @@ function Safe([string]$n){
  $s = (($n -replace '[\\/:*?"<>|\[\]]','_') -replace '\s+','_').Trim([char[]]'. ')
  if([string]::IsNullOrWhiteSpace($s)){ $s = 'sin_nombre' }
  if($s -match '^(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$'){ $s = '_'+$s }
- if($s.Length -gt 120){ $s = $s.Substring(0,120) }
+ if($s.Length -gt 120){
+  $e = [IO.Path]::GetExtension($s); if($e.Length -gt 12){ $e = '' }
+  $s = $s.Substring(0,120-$e.Length) + $e
+ }
  $s
+}
+# Ruta libre para una copia: dos origenes distintos pueden acabar con el mismo nombre al sanearlo ("a b.lnk" y "a_b.lnk").
+function FreePath([string]$path){
+ if(-not (Test-Path -LiteralPath $path)){ return $path }
+ $dir = [IO.Path]::GetDirectoryName($path); $b = [IO.Path]::GetFileNameWithoutExtension($path); $e = [IO.Path]::GetExtension($path)
+ for($i=2;;$i++){ $c = Join-Path $dir ("{0}~{1}{2}" -f $b,$i,$e); if(-not (Test-Path -LiteralPath $c)){ return $c } }
 }
 function P($o,[string]$n){
  if($null -eq $o){ return $null }
@@ -273,9 +283,11 @@ function CmdOut([string]$name,[scriptblock]$sb){
 }
 
 # ---------------------------------------------------------------- copias con registro de custodia
-function AcqLog([string]$src,[string]$dst,[string]$method,[string]$status,[string]$detail=''){
- $fi = $null
- try{ if($src -and $src -match '^[A-Za-z]:\\|^\\\\' -and (Test-Path -LiteralPath $src -PathType Leaf)){ $fi = Get-Item -LiteralPath $src -Force } }catch{}
+# Datos del origen. Se leen antes de copiar: la propia copia puede cambiar la fecha de ultimo acceso.
+function SrcInfo([string]$src){
+ try{ $f = Get-Item -LiteralPath $src -Force -ErrorAction Stop; [pscustomobject]@{Length=$f.Length;CreationTime=$f.CreationTime;LastWriteTime=$f.LastWriteTime;LastAccessTime=$f.LastAccessTime} }catch{ $null }
+}
+function AcqLog([string]$src,[string]$dst,[string]$method,[string]$status,[string]$detail='',$fi=$null){
  $script:Copies.Add([pscustomobject]@{
   FechaUtc=(Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss')
   Origen=$src
@@ -295,7 +307,8 @@ function CopyFile([string]$src,[string]$dstDir,[string]$dstName='',[switch]$NoVs
  if(-not $src -or -not (Test-Path -LiteralPath $src -PathType Leaf)){ return $false }
  if(-not $dstName){ $dstName = [IO.Path]::GetFileName($src) }
  try{ if(-not (Test-Path -LiteralPath $dstDir)){ New-Item -ItemType Directory -Path $dstDir -Force | Out-Null } }catch{ LG WARN ("Directorio {0}: {1}" -f $dstDir,$_.Exception.Message); return $false }
- $dst = Join-Path $dstDir (Safe $dstName)
+ $dst = FreePath (Join-Path $dstDir (Safe $dstName))
+ $fi = SrcInfo $src
  $method = 'Copy-Item'; $err = ''; $ok = $false
  try{ Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop; $ok = $true }catch{ $err = $_.Exception.Message }
  if(-not $ok -and -not $NoVss -and $script:IsAdmin){
@@ -308,12 +321,12 @@ function CopyFile([string]$src,[string]$dstDir,[string]$dstName='',[switch]$NoVs
   }catch{ $err += ' | esentutl: ' + $_.Exception.Message }
  }
  if($ok){
-  try{ $fi = Get-Item -LiteralPath $src -Force; $di = Get-Item -LiteralPath $dst -Force; $di.CreationTimeUtc = $fi.CreationTimeUtc; $di.LastWriteTimeUtc = $fi.LastWriteTimeUtc }catch{}
+  try{ $di = Get-Item -LiteralPath $dst -Force; $di.CreationTime = $fi.CreationTime; $di.LastWriteTime = $fi.LastWriteTime }catch{}
   AddStat $Stat
-  AcqLog $src $dst $method 'OK'
+  AcqLog $src $dst $method 'OK' '' $fi
  } else {
   LG WARN ("Copia {0}: {1}" -f $src,$err)
-  AcqLog $src $dst $method 'ERROR' $err
+  AcqLog $src $dst $method 'ERROR' $err $fi
  }
  return $ok
 }
@@ -582,6 +595,17 @@ function LoadProfiles{
   $list = @([pscustomobject]@{SID='';Usuario="$env:USERDOMAIN\$env:USERNAME";Nombre=$env:USERNAME;LocalPath=$env:USERPROFILE;Loaded=$true;LastUseUtc=''})
  }
  $script:UserProfiles = @($list | Where-Object { Test-Path -LiteralPath $_.LocalPath })
+}
+
+# Carpeta real del usuario: OneDrive y las politicas suelen mover Escritorio, Documentos o Descargas.
+$script:UserFolders = @{Desktop='Desktop';Documents='Personal';Downloads='{374DE290-123F-4565-9164-39C4925E467B}';Pictures='My Pictures';Videos='My Video'}
+function UserDir($prof,[string]$name){
+ $def = Join-Path $prof.LocalPath $name
+ if(-not $prof.SID -or -not $script:UserFolders.ContainsKey($name)){ return $def }
+ $v = [string](RegValue "Registry::HKEY_USERS\$($prof.SID)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" $script:UserFolders[$name])
+ if($v -match '^(?i)%USERPROFILE%'){ $v = $prof.LocalPath + $v.Substring(13) }
+ if(-not $v -or $v.Contains('%')){ return $def }
+ $v
 }
 
 # ---------------------------------------------------------------- fase: sistema
@@ -1142,11 +1166,11 @@ function CollectUserActivity{
   $recent += @(ListDir $rec $u 'Recent' 0 | Where-Object { -not $_.Directorio })
   $jump += @(ListDir (Join-Path $rec 'AutomaticDestinations') $u 'JumpList-Auto' 0)
   $jump += @(ListDir (Join-Path $rec 'CustomDestinations') $u 'JumpList-Custom' 0)
-  foreach($f in @(ListDir (Join-Path $p.LocalPath 'Downloads') $u 'Downloads' 3)){
+  foreach($f in @(ListDir (UserDir $p 'Downloads') $u 'Downloads' 3)){
    if(-not $f.Directorio){ $z = ZoneInfo $f.Ruta; $f | Add-Member -NotePropertyName ZoneId -NotePropertyValue $z.ZoneId; $f | Add-Member -NotePropertyName HostUrl -NotePropertyValue $z.HostUrl; $f | Add-Member -NotePropertyName ReferrerUrl -NotePropertyValue $z.ReferrerUrl }
    $down += $f
   }
-  $desk += @(ListDir (Join-Path $p.LocalPath 'Desktop') $u 'Desktop' 1)
+  $desk += @(ListDir (UserDir $p 'Desktop') $u 'Desktop' 1)
   $temp += @(ListDir (Join-Path $p.LocalPath 'AppData\Local\Temp') $u 'Temp' 1 3000)
  }
  $temp += @(ListDir (Join-Path $env:SystemRoot 'Temp') 'SYSTEM' 'Windows\Temp' 1 3000)
@@ -1178,18 +1202,28 @@ function CollectUserActivity{
 
 # ---------------------------------------------------------------- fase: eventos
 $script:EventLogs = @('Application','System','Security','Setup','Windows PowerShell','Microsoft-Windows-PowerShell/Operational','Microsoft-Windows-TerminalServices-LocalSessionManager/Operational','Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational','Microsoft-Windows-RemoteDesktopServices-RdpCoreTS/Operational','Microsoft-Windows-TaskScheduler/Operational','Microsoft-Windows-Windows Defender/Operational','Microsoft-Windows-WMI-Activity/Operational','Microsoft-Windows-Bits-Client/Operational','Microsoft-Windows-SMBServer/Security','Microsoft-Windows-Windows Firewall With Advanced Security/Firewall','Microsoft-Windows-Sysmon/Operational')
+# Cada fila es una consulta con su propio limite. Los eventos muy frecuentes van aparte: juntos agotaban
+# el limite y dejaban fuera los importantes (cuentas creadas, log borrado...).
 $script:KeyEvents = @(
- @('Security',@(4624,4625,4648,4672,4688,4697,4698,4702,4719,4720,4722,4724,4728,4732,4738,4740,4756,1102)),
+ @('Security',@(4697,4698,4702,4719,4720,4722,4724,4728,4732,4738,4740,4756,1102)),
+ @('Security',@(4625)),
+ @('Security',@(4648)),
+ @('Security',@(4624,4672)),
+ @('Security',@(4688)),
  @('System',@(7045,7040,104,6005,6006,6008,1074)),
- @('Microsoft-Windows-PowerShell/Operational',@(4103,4104)),
+ @('Microsoft-Windows-PowerShell/Operational',@(4104)),
+ @('Microsoft-Windows-PowerShell/Operational',@(4103)),
  @('Windows PowerShell',@(400,403,600)),
  @('Microsoft-Windows-TerminalServices-LocalSessionManager/Operational',@(21,22,23,24,25)),
  @('Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational',@(1149)),
- @('Microsoft-Windows-TaskScheduler/Operational',@(106,140,141,200,201)),
+ @('Microsoft-Windows-TaskScheduler/Operational',@(106,140,141)),
+ @('Microsoft-Windows-TaskScheduler/Operational',@(200,201)),
  @('Microsoft-Windows-Windows Defender/Operational',@(1116,1117,5001,5007,5010,5012)),
- @('Microsoft-Windows-WMI-Activity/Operational',@(5857,5858,5860,5861)),
+ @('Microsoft-Windows-WMI-Activity/Operational',@(5860,5861)),
+ @('Microsoft-Windows-WMI-Activity/Operational',@(5857,5858)),
  @('Microsoft-Windows-Bits-Client/Operational',@(59,60)),
- @('Microsoft-Windows-Sysmon/Operational',@(1,3,8,10,11,13,22))
+ @('Microsoft-Windows-Sysmon/Operational',@(1,8)),
+ @('Microsoft-Windows-Sysmon/Operational',@(3,10,11,13,22))
 )
 $script:EventDesc = @{
  'Security|4624'='Inicio de sesion correcto';'Security|4625'='Inicio de sesion fallido';'Security|4648'='Logon con credenciales explicitas';'Security|4672'='Privilegios especiales asignados'
@@ -1201,6 +1235,7 @@ $script:EventDesc = @{
  'Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational|1149'='RDP autenticacion de red correcta';'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational|21'='RDP logon';'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational|25'='RDP reconexion'
  'Microsoft-Windows-Windows Defender/Operational|1116'='Malware detectado';'Microsoft-Windows-Windows Defender/Operational|1117'='Accion contra malware';'Microsoft-Windows-Windows Defender/Operational|5001'='Proteccion en tiempo real desactivada';'Microsoft-Windows-Windows Defender/Operational|5007'='Configuracion de Defender cambiada'
 }
+function NoEvents($err){ $err.FullyQualifiedErrorId -like 'NoMatchingEventsFound*' }  # igual en todos los idiomas de Windows
 function EvP($e,[int]$i){ try{ $ps = $e.Properties; if($ps -and $ps.Count -gt $i){ return [string]$ps[$i].Value } }catch{}; '' }
 function EvDetail($e){
  $k = "$($e.LogName)|$($e.Id)"
@@ -1234,7 +1269,7 @@ function CollectEvents{
  try{ foreach($l in @(Get-WinEvent -ListLog * -ErrorAction SilentlyContinue)){ $existing[$l.LogName] = $l } }catch{}
  $rows=@(); $i=0
  foreach($log in $script:EventLogs){
-  $i++; SubProg ("Exportando {0} ({1}/{2})" -f $log,$i,$script:EventLogs.Count) $i ($script:EventLogs.Count*2)
+  $i++; SubProg ("Exportando {0} ({1}/{2})" -f $log,$i,$script:EventLogs.Count) $i ($script:EventLogs.Count+$script:KeyEvents.Count)
   if($existing.Count -gt 0 -and -not $existing.ContainsKey($log)){ LG INFO "Log no presente en el sistema: $log"; continue }
   $ok = ExportLog $log $script:Dirs.Events
   $cnt = 0
@@ -1242,7 +1277,7 @@ function CollectEvents{
    $ev = @(Get-WinEvent -LogName $log -MaxEvents $recentMax -ErrorAction Stop | Select-Object @{n='TimeCreatedUtc';e={ UtcStr $_.TimeCreated }},Id,LevelDisplayName,ProviderName,RecordId,MachineName,UserId,Message)
    $ev | Export-Csv -LiteralPath (Join-Path $script:Dirs.Events ((Safe $log)+'-recent.csv')) -NoTypeInformation -Encoding $script:CsvEnc
    AddStat 'Events'; $cnt = $ev.Count
-  }catch{ if($_.Exception.Message -notmatch 'No events were found|No se encontraron eventos'){ LG WARN ("Eventos {0}: {1}" -f $log,$_.Exception.Message) } }
+  }catch{ if(-not (NoEvents $_)){ LG WARN ("Eventos {0}: {1}" -f $log,$_.Exception.Message) } }
   $info = $null; if($existing.ContainsKey($log)){ $info = $existing[$log] }
   $rows += [pscustomobject]@{Log=$log;EVTX=$(if($ok){ 'Si' }else{ 'No' });Recientes=$cnt;RegistrosTotales=(P $info 'RecordCount');TamanoMB=$(if($info -and (P $info 'FileSize')){ [math]::Round((P $info 'FileSize')/1MB,1) }else{ $null });Modo=[string](P $info 'LogMode')}
  }
@@ -1250,14 +1285,14 @@ function CollectEvents{
  $start = (Get-Date).AddDays(-$days)
  $i = 0
  foreach($ke in $script:KeyEvents){
-  $i++; SubProg ("Eventos clave {0}" -f $ke[0]) ($script:EventLogs.Count+$i) ($script:EventLogs.Count*2)
+  $i++; SubProg ("Eventos clave {0}" -f $ke[0]) ($script:EventLogs.Count+$i) ($script:EventLogs.Count+$script:KeyEvents.Count)
   if($existing.Count -gt 0 -and -not $existing.ContainsKey($ke[0])){ continue }
   try{
    foreach($e in @(Get-WinEvent -FilterHashtable @{LogName=$ke[0];Id=$ke[1];StartTime=$start} -MaxEvents $keyMax -ErrorAction Stop)){
     $msg = [string]$e.Message; if($msg.Length -gt 4000){ $msg = $msg.Substring(0,4000)+'...' }
     $key.Add([pscustomobject]@{TimeCreatedUtc=(UtcStr $e.TimeCreated);Log=$e.LogName;Id=$e.Id;RecordId=$e.RecordId;Descripcion=[string]$script:EventDesc["$($e.LogName)|$($e.Id)"];Detalle=(EvDetail $e);Mensaje=$msg})
    }
-  }catch{ if($_.Exception.Message -notmatch 'No events were found|No se encontraron eventos'){ LG WARN ("Eventos clave {0}: {1}" -f $ke[0],$_.Exception.Message) } }
+  }catch{ if(-not (NoEvents $_)){ LG WARN ("Eventos clave {0}: {1}" -f $ke[0],$_.Exception.Message) } }
  }
  $keyArr = @($key.ToArray() | Sort-Object TimeCreatedUtc -Descending)
  $sum = @($keyArr | Group-Object Log,Id | ForEach-Object { $f = $_.Group[0]; [pscustomobject]@{Log=$f.Log;Id=$f.Id;Descripcion=$f.Descripcion;Total=$_.Count;PrimeroUtc=($_.Group | Select-Object -Last 1).TimeCreatedUtc;UltimoUtc=$f.TimeCreatedUtc} } | Sort-Object Total -Descending)
@@ -1423,7 +1458,7 @@ function CollectTimeline{
  SubProg 'Timeline: ficheros de usuario' 1 6
  if($script:Level -ge 3){
   foreach($p in $script:UserProfiles){
-   foreach($d in @('Desktop','Documents','Downloads','Pictures','Videos','AppData\Roaming')){ try{ $fs += @(ListDir (Join-Path $p.LocalPath $d) $p.Usuario ("Pro:"+$d) 4 20000) }catch{ LG WARN ("Timeline {0}: {1}" -f $d,$_.Exception.Message) } }
+   foreach($d in @('Desktop','Documents','Downloads','Pictures','Videos','AppData\Roaming')){ try{ $fs += @(ListDir (UserDir $p $d) $p.Usuario ("Pro:"+$d) 4 20000) }catch{ LG WARN ("Timeline {0}: {1}" -f $d,$_.Exception.Message) } }
   }
   foreach($d in @($env:ProgramData,"$env:SystemDrive\Users\Public","$env:SystemRoot\Temp","$env:SystemDrive\PerfLogs")){ try{ $fs += @(ListDir $d 'SYSTEM' ("Pro:"+$d) 3 20000) }catch{ LG WARN ("Timeline {0}: {1}" -f $d,$_.Exception.Message) } }
  }
@@ -1521,8 +1556,8 @@ function CollectFindings{
   if($c.Valor -eq 'AutoAdminLogon' -and $c.Dato -eq '1'){ Finding 'Credenciales' 'Media' 'AutoAdminLogon activo: revisar DefaultPassword en Winlogon.' }
   if($c.Valor -eq 'EnableScriptBlockLogging' -and $c.Dato -ne '1'){ Finding 'Auditoria' 'Info' 'Script Block Logging de PowerShell no habilitado.' }
  }
- $w = $script:Data['wmiConsumers']
- foreach($c in @($w)){ if($c){ Finding 'Persistencia' 'Alta' ("Consumidor WMI {0} '{1}': {2}{3}" -f $c.Clase,$c.Name,$c.CommandLineTemplate,$c.ScriptText) } }
+ $w = $script:Data['wmiConsumers'] # 'SCM Event Log Consumer' viene de serie en Windows
+ foreach($c in @($w)){ if($c -and -not ($c.Clase -eq 'NTEventLogEventConsumer' -and $c.Name -eq 'SCM Event Log Consumer')){ Finding 'Persistencia' 'Alta' ("Consumidor WMI {0} '{1}': {2}{3}" -f $c.Clase,$c.Name,$c.CommandLineTemplate,$c.ScriptText) } }
  foreach($r in @($script:Data['portproxy'])){ if($r){ Finding 'Red' 'Media' ("Regla portproxy {0} -> {1}" -f $r.Name,$r.Value) } }
  foreach($f in @($script:Data['firewall'])){ if($f -and -not $f.Enabled){ Finding 'Firewall' 'Media' ("Perfil de firewall {0} desactivado." -f $f.Name) } }
  $rdp = $script:Data['rdp']
@@ -1940,6 +1975,37 @@ function Hashes{
  $script:ManifestHash = $mh
  $script:ManifestCount = $rows.Count
 }
+# Comprueba un caso con su manifiesto. Devuelve 0 si todo coincide, 2 si hay diferencias y 1 si no se puede comprobar.
+function VerifyCase([string]$root){
+ $sep = [string][IO.Path]::DirectorySeparatorChar
+ $root = (FullPath $root).TrimEnd('\','/')
+ $man = [IO.Path]::Combine($root,'Reports','hash_manifest_sha256.csv'); $side = "$man.sha256"
+ if(-not (Test-Path -LiteralPath $man -PathType Leaf)){ Fail "No es un caso de EviDumpWin (falta Reports\hash_manifest_sha256.csv): $root"; return 1 }
+ $bad = 0
+ $mh = (Get-FileHash -LiteralPath $man -Algorithm SHA256).Hash
+ C "SHA256 del manifiesto: $mh" Yellow
+ Info 'Comparalo con el que anotaste en la cadena de custodia al hacer la adquisicion.'
+ if(-not (Test-Path -LiteralPath $side -PathType Leaf)){ Warn 'Falta hash_manifest_sha256.csv.sha256.'; $bad++ }
+ elseif(([IO.File]::ReadAllText($side) -split '\s+')[0] -ne $mh){ Fail 'El manifiesto no coincide con su fichero .sha256.'; $bad++ }
+ $known = @{}; $ok = 0
+ foreach($r in @(Import-Csv -LiteralPath $man -Encoding UTF8)){
+  $rel = $r.RelativePath -replace '[\\/]',$sep
+  $known[$rel] = $true
+  $f = Join-Path $root $rel
+  if(-not (Test-Path -LiteralPath $f -PathType Leaf)){ Fail "Falta: $rel"; $bad++; continue }
+  if($r.SHA256 -eq 'ERROR'){ Warn "Sin hash en el manifiesto (no se pudo leer al adquirir): $rel"; continue }
+  $h = ''; try{ $h = (Get-FileHash -LiteralPath $f -Algorithm SHA256 -ErrorAction Stop).Hash }catch{ Fail "No se puede leer: $rel ($($_.Exception.Message))"; $bad++; continue }
+  if($h -eq $r.SHA256){ $ok++ } else { Fail "Modificado: $rel"; $bad++ }
+ }
+ foreach($f in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force)){
+  if($f.FullName -eq $man -or $f.FullName -eq $side){ continue }
+  $rel = $f.FullName.Substring($root.Length).TrimStart('\','/')
+  if(-not $known.ContainsKey($rel)){ Warn "No esta en el manifiesto: $rel"; $bad++ }
+ }
+ if($bad -gt 0){ Fail "$ok ficheros correctos y $bad diferencias."; return 2 }
+ Ok "El caso esta integro: $ok ficheros coinciden con el manifiesto."
+ return 0
+}
 function Done{
  Write-Host ''
  C '============================================================' Green
@@ -1965,6 +2031,8 @@ function Done{
 }
 
 # ---------------------------------------------------------------- flujo principal
+if($MyInvocation.InvocationName -eq '.'){ return }  # cargado con ". .\EviDumpWin.ps1" (pruebas): solo define las funciones
+if($Verificar){ exit (VerifyCase $Verificar) }
 $script:HeaderEnd = 0
 $script:ManifestHash = ''
 $script:ManifestCount = 0

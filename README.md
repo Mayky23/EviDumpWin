@@ -3,9 +3,9 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![PowerShell](https://img.shields.io/badge/PowerShell-5391FE?logo=powershell&logoColor=white)
 ![Platform](https://img.shields.io/badge/Windows-forense-0078D6?logo=windows&logoColor=white)
-![Version](https://img.shields.io/badge/version-5.1-blue)
+![Version](https://img.shields.io/badge/version-5.2-blue)
 
-`EviDumpWin.ps1` es un recolector forense en vivo para Windows orientado a respuesta a incidentes y auditoria. Funciona con un asistente interactivo en terminal (sin parametros): pide la ruta del caso, el nombre, el investigador, el motivo y el perfil de adquisicion, y genera un caso completo con informes, artefactos, log, registro de custodia y manifiesto de hashes.
+`EviDumpWin.ps1` es un recolector forense en vivo para Windows orientado a respuesta a incidentes y auditoria. Funciona con un asistente interactivo en terminal: pide la ruta del caso, el nombre, el investigador, el motivo y el perfil de adquisicion, y genera un caso completo con informes, artefactos, log, registro de custodia y manifiesto de hashes.
 
 ## Que hace
 
@@ -33,7 +33,7 @@ Si el script se descargo de Internet y se lanza como `.\EviDumpWin.ps1`, desbloq
 Unblock-File .\EviDumpWin.ps1
 ```
 
-El script no admite parametros. El asistente solicita:
+El asistente solicita:
 
 1. Ruta base del caso (por defecto, junto al script; se avisa si esta en la unidad del sistema).
 2. Nombre del caso (se sanea; si ya existe se crea una carpeta nueva).
@@ -167,6 +167,14 @@ El informe incluye:
 - `Reports\hash_manifest_sha256.csv`: se calcula al final, cuando los informes (HTML, PDF, JSON y CSV) y el log ya estan cerrados, por lo que cubre todos los ficheros del caso.
 - `Reports\hash_manifest_sha256.csv.sha256`: SHA256 del manifiesto. Se muestra en pantalla al terminar; anotalo en la documentacion de custodia.
 
+Para comprobar mas adelante que nadie ha tocado el caso (no hace falta ser administrador):
+
+```powershell
+.\EviDumpWin.ps1 -Verificar E:\Casos\PC_20261225_101500
+```
+
+Avisa de los ficheros modificados, borrados o anadidos despues de la adquisicion. Devuelve 0 si todo coincide, 2 si hay diferencias y 1 si la carpeta no es un caso.
+
 ## Requisitos
 
 - Windows 10/11 o Windows Server 2016 o superior.
@@ -188,6 +196,15 @@ El informe incluye:
 - Ejecutar desde una consola elevada y minimizar la interaccion con el equipo antes de la recogida.
 - Si se necesita memoria RAM, capturarla antes de lanzar EviDumpWin.
 - Conservar el SHA256 del manifiesto junto con la documentacion del caso (hora, operador, motivo y contexto).
+
+## Pruebas
+
+```powershell
+Install-Module Pester -MinimumVersion 5.0 -Force -SkipPublisherCheck
+Invoke-Pester .\tests
+```
+
+No adquieren nada del equipo: usan datos falsos y una carpeta temporal.
 
 ---
 
