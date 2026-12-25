@@ -3,7 +3,7 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![PowerShell](https://img.shields.io/badge/PowerShell-5391FE?logo=powershell&logoColor=white)
 ![Platform](https://img.shields.io/badge/Windows-forense-0078D6?logo=windows&logoColor=white)
-![Version](https://img.shields.io/badge/version-1.0.0-blue)
+![Version](https://img.shields.io/badge/version-5.1-blue)
 
 `EviDumpWin.ps1` es un recolector forense en vivo para Windows orientado a respuesta a incidentes y auditoria. Funciona con un asistente interactivo en terminal (sin parametros): pide la ruta del caso, el nombre, el investigador, el motivo y el perfil de adquisicion, y genera un caso completo con informes, artefactos, log, registro de custodia y manifiesto de hashes.
 
